@@ -1,9 +1,10 @@
-# Kasir Mini (Spring Boot + Hibernate + PostgreSQL)
+# Kasir Mini (Spring Boot + Hibernate + PostgreSQL + Spring AI)
 
-Aplikasi web kasir sederhana: kelola kategori dan produk (CRUD), lakukan transaksi
-(stok berkurang otomatis, gagal = rollback), lihat riwayat dan cetak struk. Tersedia pula chatbot Spring AI untuk pencarian produk, pemeriksaan stok, tambah produk/stok, dan penghapusan produk dengan konfirmasi.
+Aplikasi web *Point of Sale* (POS) sederhana berbasis Java untuk mengelola kategori dan produk (CRUD), mencatat transaksi penjualan (stok berkurang otomatis dengan *pessimistic locking*, gagal = *rollback*), melihat riwayat omzet, dan mencetak struk. Dilengkapi asisten percakapan berbasis **Spring AI 1.0.0** dengan lapisan pelindung keandalan HTTP (`LlmCallGuardInterceptor`) untuk pencarian produk, pemeriksaan stok, tambah stok, serta pencatatan transaksi dengan konfirmasi dua tahap.
 
-Teknologi: Java 17, Spring Boot 3.4, Spring AI 1.0 (Naraya OpenAI-compatible API), Spring MVC, Spring Data JPA/Hibernate, Thymeleaf, PostgreSQL.
+**Teknologi:** Java 17, Spring Boot 3.4.5, Spring AI 1.0.0 (Naraya OpenAI-compatible API), Spring MVC, Spring Data JPA / Hibernate ORM, Thymeleaf, PostgreSQL, dan JUnit 5.
+
+---
 
 ## 1. Siapkan PostgreSQL
 
@@ -19,23 +20,16 @@ Password : admin
 
 ### Setup database melalui PowerShell (tanpa pgAdmin)
 
-Jika perintah `psql` sudah bisa dipanggil langsung seperti di bawah ini, gunakan panduan berikut:
+Pastikan perintah `psql` sudah dikenali oleh PowerShell:
 
 ```powershell
 psql --version
 ```
 
-Konfigurasi PostgreSQL yang digunakan:
-
-```text
-Administrator PostgreSQL : postgres
-Password administrator   : admin
-User aplikasi            : admin
-Password aplikasi        : admin
-Database                 : kasir
-Host                     : localhost
-Port                     : 5432
-```
+> Jika `psql` belum dikenali, tambahkan folder `bin` PostgreSQL ke `PATH` untuk sesi PowerShell saat ini (sesuaikan angka `18` dengan versi PostgreSQL yang terpasang):
+> ```powershell
+> $env:Path = "C:\Program Files\PostgreSQL\18\bin;$env:Path"
+> ```
 
 Buat atau reset user aplikasi `admin`:
 
@@ -64,35 +58,21 @@ Tes login menggunakan user aplikasi:
 psql -U admin -h localhost -p 5432 -d kasir
 ```
 
-Masukkan password `admin`. Jika muncul prompt `kasir=#`, koneksi berhasil. Keluar dari psql dengan:
+Masukkan password `admin`. Jika muncul prompt `kasir=#`, koneksi berhasil. Keluar dari `psql` dengan perintah `\q`.
 
-```sql
-\q
-```
+---
 
-Jika `psql` belum dikenali, tambahkan folder PostgreSQL ke PATH untuk sesi PowerShell saat ini:
+## 2. Jalankan Aplikasi
 
-```powershell
-$env:Path = "C:\Program Files\PostgreSQL\18\bin;$env:Path"
-```
-
-Sesuaikan angka `18` jika versi PostgreSQL kamu berbeda.
-
-## 2. Jalankan
-
-Jalankan perintah dari folder yang berisi `pom.xml`:
+Buka terminal pada direktori root proyek yang berisi `pom.xml`, lalu jalankan:
 
 ```powershell
-cd C:\Users\Keino\Downloads\kasir-spring\kasir-spring
 mvn spring-boot:run
 ```
 
-Buka http://localhost:8080
+Buka `http://localhost:8080` di browser. Tabel database dibuat otomatis (`ddl-auto=update`) dan data contoh (2 kategori, 4 produk) diisi otomatis oleh `DataSeeder` saat database masih kosong.
 
-Tabel dibuat otomatis (`ddl-auto=update`) dan data contoh (2 kategori, 4 produk) diisi
-saat database masih kosong.
-
-Konfigurasi database dapat diubah tanpa mengedit file menggunakan environment variable:
+Konfigurasi database dapat diubah tanpa mengedit file menggunakan *environment variable*:
 
 ```powershell
 $env:DB_URL="jdbc:postgresql://localhost:5432/kasir"
@@ -101,50 +81,96 @@ $env:DB_PASSWORD="admin"
 mvn spring-boot:run
 ```
 
-## 4. Chatbot AI (Spring AI + Naraya)
+---
 
-Chatbot memakai Spring AI melalui API OpenAI-compatible Naraya dengan model `gpt-6-luna`, sama seperti konfigurasi model pi agent. `NARAYA_API_KEY` disimpan hanya sebagai environment variable; jangan menyalin key dari konfigurasi pi agent atau memasukkannya ke Git.
+## 3. Chatbot AI (Spring AI + Naraya + HTTP Guard)
+
+Asisten AI memakai **Spring AI 1.0.0** melalui API *OpenAI-compatible* Naraya (`https://router.bynara.id`) dengan model `gpt-6-luna`. Kredensial `NARAYA_API_KEY` disimpan secara lokal pada berkas `.env` (sudah terdaftar di `.gitignore` sehingga tidak ikut terunggah ke Git).
 
 ```powershell
-# Isi .env terlebih dahulu, kemudian jalankan aplikasi
+# Pastikan berkas .env sudah berisi NARAYA_API_KEY, kemudian jalankan:
 mvn spring-boot:run
 ```
 
-Buka http://localhost:8080/chat. Chatbot menyediakan tool pencarian produk, tambah produk, tambah stok, melihat ringkasan omzet/jumlah transaksi, melihat riwayat transaksi terbaru, mencatat transaksi dengan konfirmasi, dan meminta konfirmasi sebelum hapus produk. Waktu transaksi menggunakan `LocalDateTime.now()`. Untuk mengonfirmasi penghapusan atau pencatatan transaksi, ketik persis kode konfirmasi yang ditampilkan. Jangan commit `.env`; file tersebut sudah masuk `.gitignore`.
+Buka `http://localhost:8080/chat`. Fitur dan perlindungan yang tersedia meliputi:
+* **Manajemen Katalog & Transaksi (`@Tool`):** Pencarian produk, tambah produk, tambah stok, ringkasan omzet, riwayat transaksi terbaru, serta pencatatan transaksi dan penghapusan produk dengan konfirmasi dua tahap berbasis `HttpSession`.
+* **Lapisan Keandalan HTTP (`LlmCallGuardInterceptor`):** Mengimplementasikan kontrak keandalan enam klausul (`C1–C6`) pada batas `RestClient`, mencakup *retry* selektif untuk galat sementara (`5xx`, *timeout*), kepatuhan terhadap header `Retry-After` pada HTTP `429`, penghentian dini galat permanen (`401`, JSON rusak), serta validasi keberadaan elemen `choices` pada respons HTTP `200`.
 
+---
 
-Tes memakai H2 in-memory (`src/test/resources/application.properties`), jadi tidak butuh PostgreSQL.
+## 4. Pengujian Reliabilitas LLM & Benchmark (Fault Injection)
 
-## Halaman
+Pengujian otomatis menggunakan basis data **H2 in-memory** (dikonfigurasi melalui `@TestPropertySource`) dan peladen tiruan lokal `ScriptedOpenAiServer` (`127.0.0.1`), sehingga dapat dijalankan secara deterministik tanpa memerlukan koneksi PostgreSQL maupun kuota API Naraya.
+
+Jalankan rangkaian benchmark injeksi kesalahan (`S01–S09`) dan pengukuran *overhead* latensi ($N = 100$ panggilan sukses) dengan perintah:
+
+```powershell
+.\mvnw.cmd test -Dtest=LlmReliabilityBenchmarkTest
+```
+
+*(Atau gunakan `mvn test -Dtest=LlmReliabilityBenchmarkTest` jika Maven terpasang secara global).*
+
+---
+
+## Halaman Web
 
 | URL | Fungsi |
-|---|---|
-| `/` | Dashboard: omzet, jumlah transaksi, stok menipis |
-| `/produk` | Daftar + cari produk, tambah, ubah, hapus |
-| `/kategori` | Tambah dan hapus kategori |
-| `/kasir` | Isi jumlah beli per produk, lalu Checkout |
-| `/transaksi` | Riwayat transaksi |
-| `/transaksi/{id}` | Struk (bisa dicetak) |
+| :--- | :--- |
+| `/` | Dashboard: ringkasan omzet, jumlah transaksi, dan stok menipis |
+| `/produk` | Daftar, pencarian, tambah, ubah, dan hapus produk |
+| `/kategori` | Tambah dan hapus kategori produk |
+| `/kasir` | Antarmuka kasir manual dan proses *checkout* |
+| `/transaksi` | Riwayat seluruh transaksi penjualan |
+| `/transaksi/{id}` | Detail dan cetak struk transaksi |
+| `/chat` | Asisten kasir berbasis Spring AI dengan konfirmasi transaksi |
 
-## Struktur
+---
 
+## Struktur Proyek
+
+```text
+src/
+├── main/
+│   ├── java/com/kasir/
+│   │   ├── KasirSpringApplication.java
+│   │   ├── config/
+│   │   │   ├── DataSeeder.java
+│   │   │   ├── LlmCallGuardInterceptor.java
+│   │   │   └── SpringAiReliabilityConfig.java
+│   │   ├── controller/
+│   │   │   ├── ChatController.java
+│   │   │   ├── HomeController.java
+│   │   │   ├── KategoriController.java
+│   │   │   ├── ProdukController.java
+│   │   │   └── TransaksiController.java
+│   │   ├── entity/
+│   │   │   ├── DetailTransaksi.java
+│   │   │   ├── Kategori.java
+│   │   │   ├── Produk.java
+│   │   │   └── Transaksi.java
+│   │   ├── repository/
+│   │   │   ├── KategoriRepository.java
+│   │   │   ├── ProdukRepository.java
+│   │   │   └── TransaksiRepository.java
+│   │   └── service/
+│   │       ├── ChatAssistantService.java
+│   │       ├── KasirService.java
+│   │       ├── ProductTools.java
+│   │       └── TransactionTools.java
+│   └── resources/
+│       ├── application.properties
+│       ├── static/css/style.css
+│       └── templates/
+└── test/
+    └── java/com/kasir/benchmark/
+        ├── LlmReliabilityBenchmarkTest.java
+        └── ScriptedOpenAiServer.java
 ```
-src/main/java/com/kasir/
-├── KasirSpringApplication.java
-├── entity/       Kategori, Produk, Transaksi, DetailTransaksi
-├── repository/   KategoriRepository, ProdukRepository, TransaksiRepository
-├── service/      KasirService, ProductTools, TransactionTools, ChatAssistantService
-├── controller/   Home, Produk, Kategori, Kasir
-└── config/       DataSeeder
-src/main/resources/
-├── application.properties
-├── templates/    halaman Thymeleaf
-└── static/css/   style.css
-```
 
-## Catatan
+---
 
-- Produk yang sudah pernah terjual tidak bisa dihapus (terikat foreign key); aplikasi menampilkan pesan.
-- `KasirService.checkout` mengunci baris produk (`PESSIMISTIC_WRITE`) agar stok tidak balapan jika dua kasir bekerja bersamaan.
-- Transaksi dari chatbot selalu menampilkan ringkasan dan membutuhkan konfirmasi sebelum stok dikurangi.
-- Untuk produksi: ganti `ddl-auto=update` dengan migrasi Flyway/Liquibase dan tambahkan login (Spring Security).
+## Catatan Teknis
+
+* Produk yang sudah pernah terjual tidak dapat dihapus (terikat *foreign key* pada `detail_transaksi`); aplikasi akan menampilkan pesan peringatan.
+* `KasirService.checkout` mengunci baris produk menggunakan `PESSIMISTIC_WRITE` agar stok tetap konsisten saat terjadi transaksi bersamaan.
+* Transaksi melalui asisten AI selalu menampilkan ringkasan keranjang dan meminta token konfirmasi eksplisit sebelum stok dikurangi di database.
